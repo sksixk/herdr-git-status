@@ -1,1 +1,6 @@
-{ "place": "none", "title": "Git Status" }
+{ "place": "none", "title": "Git Status",
+  "palette": [
+    { "title": "Git Status pane", "command": "pane.split",
+      "args": { "direction": "right", "mod": "git-status" },
+      "words": "git status repo branch commits" }
+  ] }
