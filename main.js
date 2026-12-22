@@ -43,6 +43,7 @@ export default class GitStatus extends View {
     this.branch = null; this.root = null; this.on = null;
     this.loading = false; this.busy = false; this.error = null;
     this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false;
+    this.remote = null;
     this.contextKey = null; this.watchedRoot = null;
     if (checking()) return;
     this.refresh(cx);
@@ -54,7 +55,7 @@ export default class GitStatus extends View {
     const key = keyOf(loc);
     if (key !== this.contextKey) {
       this.contextKey = key; this.root = null; this.branch = null; this.error = null;
-      this.sections = EMPTY(); this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false;
+      this.sections = EMPTY(); this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false; this.remote = null;
     }
     if (!loc.cwd || this.busy) return;
     this.busy = true;
@@ -122,6 +123,16 @@ export default class GitStatus extends View {
             }
           }
         }
+        // The remote: `origin` when there is one, else the first configured.
+        // `remote get-url` reads local config only — no network.
+        const names = await git(["remote"], root);
+        this.remote = null;
+        if (names.code === 0 && names.stdout.trim()) {
+          const list = names.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+          const name = list.includes("origin") ? "origin" : list[0];
+          const url = await git(["remote", "get-url", name], root);
+          if (url.code === 0 && url.stdout.trim()) this.remote = { name, url: url.stdout.trim() };
+        }
         if (keyOf(locate()) !== key) return;
         this.sections = sections; this.error = null;
       } catch (e) {
@@ -178,10 +189,14 @@ export default class GitStatus extends View {
       this.section("Committed, not pushed", this.sections.unpushed, t.accent,
         unpushedEmpty, t, cx),
     ];
+    const noUpstreamNote = this.noUpstream
+      ? (this.remote
+          ? `No upstream yet — all commits are unpushed. Push once with: git push -u ${this.remote.name} ${this.branch ?? "HEAD"}`
+          : `No remote configured — add one with: git remote add origin <url>, then git push -u origin ${this.branch ?? "HEAD"}`)
+      : null;
     if (this.unpushedCommits.length) {
       body.push(v_flex().flex_none().px(12).py(6).gap(1)
-        .when(this.noUpstream, (e) => e.child(div().text_size(11).text_color(t.dim)
-          .child(`No upstream yet — all commits are unpushed. Push once with: git push -u origin ${this.branch ?? "HEAD"}`)))
+        .when(noUpstreamNote, (e) => e.child(div().text_size(11).text_color(t.dim).child(noUpstreamNote)))
         .child(div().text_size(11).text_color(t.dim).child("Commits:"))
         .children(this.unpushedCommits.map((c) => h_flex().gap(8)
           .child(div().text_size(11).text_color(t.dim).child(c.hash))
@@ -197,6 +212,12 @@ export default class GitStatus extends View {
         .when(this.loading, (e) => e.child(div().text_size(11).text_color(t.dim).child("Loading…")))
         .child(div().id("git-status-refresh").px(6).rounded(4).text_size(14).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.refresh(cx)).child("↻")))
+      .child(h_flex().h(26).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
+        .text_size(11).text_color(t.dim)
+        .when(this.remote, (e) => e.child(div().font_semibold().text_color(t.accent).child(this.remote.name)))
+        .when(this.remote, (e) => e.child(div().flex_1().min_w(0).truncate().child(this.remote.url)))
+        .when(!this.remote, (e) => e.child(div().flex_1().min_w(0).truncate().child("No remote configured")))
+        .when(this.upstream, (e) => e.child(div().flex_none().child(`↑ ${this.upstream}`))))
       .child(div().flex_1().min_h(0).overflow_y_scroll()
         .when(this.error, (e) => e.child(div().px(12).py(8).text_size(12).text_color(t.ansi1).child(this.error)))
         .when(!this.error && !this.loading, (e) => e.children(body)));
