@@ -7,64 +7,73 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, focused, exec, theme, props, window, watchFolder, checking } from "herdr";
+import { spaces, panes, focused, exec, theme, props, window, watchFolder, checking, home } from "herdr";
 
 // Reads only: no index refresh, no fsmonitor, no lock files.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
 
 const EMPTY = () => ({ untracked: [], unstaged: [], staged: [], unpushed: [] });
 
-// Where to look: an explicit prop wins, then the focused pane's live folder,
-// then the focused terminal's, then the active space's folder. The machine is
-// the one owning the pane's tab, so remote panes run git there.
-function locate() {
-  const p = props() ?? {};
-  if (p.cwd) return { cwd: p.cwd, on: p.on ?? null };
-  const f = focused();
-  const all = panes();
-  const pane = f?.pane ? all.find((x) => x.pane === f.pane) ?? null : null;
-  const tabId = pane?.tab ?? f?.tab ?? null;
-  // This pane is a mod pane: its own cwd is null. Take the live folder from a
-  // terminal pane in the same tab (the pane this one was split from).
-  const cwd = pane?.cwd
-    || (tabId ? all.find((x) => x.tab === tabId && x.cwd)?.cwd : null)
-    || f?.cwd
-    || spaces().find((s) => s.active)?.folder;
-  const on = (tabId ? spaces().find((s) => s.tabs?.some((t) => t.id === tabId))?.machine : undefined)
-    ?? (f?.terminal?.includes("/") ? f.terminal.split("/")[0] : null)
-    ?? spaces().find((s) => s.active)?.machine ?? null;
-  return { cwd, on };
-}
 const keyOf = (loc) => JSON.stringify([loc.on, loc.cwd]);
 
 export default class GitStatus extends View {
+  // Where to look: an explicit prop wins, then the focused pane's live folder,
+  // then the focused terminal's, then the active space's folder. The machine is
+  // the one owning the pane's tab, so remote panes run git there.
+  //
+  // When focus is on this mod pane itself its cwd is null, so remember the
+  // last terminal pane seen (this.followedPane) and keep following *that*
+  // pane's live folder — otherwise the fallback below would grab whichever
+  // terminal happens to be first in the tab and the directory would jump
+  // just by clicking the pane.
+  locate() {
+    const p = props() ?? {};
+    if (p.cwd) return { cwd: p.cwd, on: p.on ?? null };
+    const f = focused();
+    const all = panes();
+    const pane = f?.pane ? all.find((x) => x.pane === f.pane) ?? null : null;
+    const tabId = pane?.tab ?? f?.tab ?? null;
+    if (pane?.cwd) this.followedPane = pane.pane;
+    const cwd = pane?.cwd
+      || (this.followedPane ? all.find((x) => x.pane === this.followedPane)?.cwd : null)
+      || (tabId ? all.find((x) => x.tab === tabId && x.cwd)?.cwd : null)
+      || f?.cwd
+      || spaces().find((s) => s.active)?.folder;
+    const on = (tabId ? spaces().find((s) => s.tabs?.some((t) => t.id === tabId))?.machine : undefined)
+      ?? (f?.terminal?.includes("/") ? f.terminal.split("/")[0] : null)
+      ?? spaces().find((s) => s.active)?.machine ?? null;
+    return { cwd, on };
+  }
+
   init(_props, cx) {
     this.sections = EMPTY();
-    this.branch = null; this.root = null; this.on = null;
+    this.branch = null; this.root = null; this.cwd = null; this.on = null;
     this.loading = false; this.busy = false; this.error = null;
     this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false;
     this.remote = null; this.baseBranch = null; this.baseRef = null; this.baseCache = {};
     this.pr = null; this.prError = false;
-    this.contextKey = null; this.watchedRoot = null;
+    this.contextKey = null; this.watchedRoot = null; this.followedPane = null;
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(10000, (cx) => { if (window()?.active !== false) this.refresh(cx); });
   }
 
-  refresh(cx) {
-    const loc = locate();
+  refresh(cx, fromRender = false) {
+    const loc = this.locate();
+    this.cwd = loc.cwd;
     const key = keyOf(loc);
     if (key !== this.contextKey) {
       this.contextKey = key; this.root = null; this.branch = null; this.error = null;
       this.sections = EMPTY(); this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false; this.remote = null; this.baseBranch = null; this.baseRef = null; this.pr = null; this.prError = false;
     }
     if (!loc.cwd || this.busy) return;
-    this.busy = true;
+    this.busy = true; this.loading = true;
+    if (!fromRender) cx.notify();
     const git = (args, cwd = loc.cwd) => exec("git", [...READ, ...args], { cwd, on: loc.on });
     cx.spawn(async (cx) => {
       try {
         const top = await git(["rev-parse", "--show-toplevel"]);
-        if (keyOf(locate()) !== key) return;
+        if (keyOf(this.locate()) !== key) return;
         if (top.code !== 0) {
           this.root = null; this.sections = EMPTY(); this.error = "Not a git repository";
           return;
@@ -87,7 +96,7 @@ export default class GitStatus extends View {
           git(["symbolic-ref", "--short", "-q", "HEAD"], root),
           git(["rev-parse", "--verify", "-q", "HEAD"], root),
         ]);
-        if (keyOf(locate()) !== key) return;
+        if (keyOf(this.locate()) !== key) return;
         if (status.code !== 0) throw new Error(status.stderr.trim() || "git status failed");
         this.branch = branch.code === 0 ? branch.stdout.trim() || null : null;
         this.hasHead = head.code === 0;
@@ -185,7 +194,7 @@ export default class GitStatus extends View {
               ["pr", "list", "--head", this.branch, "--state", "open",
                "--json", "number,title,url,baseRefName", "--limit", "1"],
               { cwd: root, on: loc.on, timeout: 10000 });
-            if (keyOf(locate()) !== key) return;
+            if (keyOf(this.locate()) !== key) return;
             if (prRes.code !== 0) throw new Error(prRes.stderr.trim() || "gh pr list failed");
             const parsed = JSON.parse(prRes.stdout);
             if (!Array.isArray(parsed)) throw new Error("unexpected gh output");
@@ -196,12 +205,12 @@ export default class GitStatus extends View {
             this.pr = null; this.prError = true;
           }
         }
-        if (keyOf(locate()) !== key) return;
+        if (keyOf(this.locate()) !== key) return;
         this.sections = sections; this.error = null;
       } catch (e) {
-        if (keyOf(locate()) === key) this.error = String(e);
+        if (keyOf(this.locate()) === key) this.error = String(e);
       } finally {
-        this.busy = false;
+        this.busy = false; this.loading = false;
         cx.notify();
       }
     });
@@ -233,9 +242,11 @@ export default class GitStatus extends View {
   }
 
   render(cx) {
-    if (keyOf(locate()) !== this.contextKey && !this.busy) this.refresh(cx);
+    if (keyOf(this.locate()) !== this.contextKey && !this.busy) this.refresh(cx, true);
     const t = theme();
     const rootName = this.root ? this.root.replace(/\/+$/, "").split("/").pop() : null;
+    const h = home();
+    const cwdDisplay = this.cwd ? (this.cwd === h ? "~" : this.cwd.startsWith(h + "/") ? "~" + this.cwd.slice(h.length) : this.cwd) : null;
     const unpushedEmpty = !this.hasHead
       ? "No commits yet — commit first, then this lists what's waiting to push."
       : this.unpushedCommits.length === 0
@@ -269,10 +280,13 @@ export default class GitStatus extends View {
         .when(this.branch, (e) => e.child(div().px(6).py(1).rounded(4).bg(t.raised).text_size(11).text_color(t.accent).child(this.branch)))
         .when(rootName, (e) => e.child(div().text_size(11).text_color(t.dim).child(rootName)))
         .child(div().flex_1())
-        .when(this.loading, (e) => e.child(div().text_size(11).text_color(t.dim).child("Loading…")))
+        .when(this.loading, (e) => e.child(div().text_size(11).text_color(t.dim).child("Loading...")))
         .child(div().id("git-status-refresh").px(6).rounded(4).text_size(14).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.refresh(cx)).child("↻")))
-      .when(this.remote || (this.baseBranch && this.baseBranch !== this.branch) || this.pr || this.prError, (e) => e.child(v_flex().flex_none().border_b(1).border_color(t.border)
+      .when(this.cwd || this.remote || (this.baseBranch && this.baseBranch !== this.branch) || this.pr || this.prError, (e) => e.child(v_flex().flex_none().border_b(1).border_color(t.border)
+        .when(this.cwd, (e) => e.child(h_flex().h(22).px(12).gap(4).items_center().text_size(11).text_color(t.dim)
+          .child(div().font_semibold().text_color(t.accent).child("CWD:"))
+          .child(div().flex_1().min_w(0).text_ellipsis_start().child(cwdDisplay))))
         .when(this.remote && this.upstream, (e) => e.child(h_flex().h(26).px(12).gap(4).items_center().text_size(11).text_color(t.dim)
           .child(div().font_semibold().text_color(t.accent).child(`${this.remote.name.charAt(0).toUpperCase()}${this.remote.name.slice(1)}:`))
           .when(this.upstream, (e) => e.child(div().flex_none().child(`↑ ${this.upstream}`)))))
@@ -284,11 +298,17 @@ export default class GitStatus extends View {
           .text_size(11).text_color(t.dim)
           .child(div().font_semibold().text_color(t.accent).child("PR:"))
           .when(this.prError, (e) => e.child(div().text_size(11).text_color(t.ansi1).child("Error getting PR link")))
-          .when(this.pr, (e) => e.child(div().id("git-status-pr").cursor_pointer().hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => cx.open_url(this.pr.url))
-            .flex_1().min_w(0).text_size(11).text_color(t.accent).truncate().child(`#${this.pr.number}`)))))))
+          .when(this.pr, (e) => e.child(div().id("git-status-pr").cursor_pointer()
+            .on_click((_e, cx) => { cx.spawn(async () => {
+              try {
+                const res = await exec("open", ["-n", this.pr.url]);
+                if (res.code !== 0) cx.open_url(this.pr.url);
+              } catch { cx.open_url(this.pr.url); }
+            }); })
+            .flex_1().min_w(0).text_size(11).text_color(t.accent).underline().truncate()
+            .child(`#${this.pr.number}`)))))))
       .child(div().flex_1().min_h(0).overflow_y_scroll()
         .when(this.error, (e) => e.child(div().px(12).py(8).text_size(12).text_color(t.ansi1).child(this.error)))
-        .when(!this.error && !this.loading, (e) => e.children(body)));
+        .when(!this.error, (e) => e.children(body)));
   }
 }
