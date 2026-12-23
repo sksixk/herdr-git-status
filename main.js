@@ -43,7 +43,7 @@ export default class GitStatus extends View {
     this.branch = null; this.root = null; this.on = null;
     this.loading = false; this.busy = false; this.error = null;
     this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false;
-    this.remote = null; this.baseBranch = null; this.baseCache = {};
+    this.remote = null; this.baseBranch = null; this.baseRef = null; this.baseCache = {};
     this.contextKey = null; this.watchedRoot = null;
     if (checking()) return;
     this.refresh(cx);
@@ -55,7 +55,7 @@ export default class GitStatus extends View {
     const key = keyOf(loc);
     if (key !== this.contextKey) {
       this.contextKey = key; this.root = null; this.branch = null; this.error = null;
-      this.sections = EMPTY(); this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false; this.remote = null; this.baseBranch = null;
+      this.sections = EMPTY(); this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false; this.remote = null; this.baseBranch = null; this.baseRef = null;
     }
     if (!loc.cwd || this.busy) return;
     this.busy = true;
@@ -99,15 +99,67 @@ export default class GitStatus extends View {
             if (xy[1] !== " ") sections.unstaged.push({ path, badge: xy });
           }
         }
+        // The remote: `origin` when there is one, else the first configured.
+        // `remote get-url` reads local config only — no network.
+        const names = await git(["remote"], root);
+        this.remote = null;
+        if (names.code === 0 && names.stdout.trim()) {
+          const list = names.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+          const name = list.includes("origin") ? "origin" : list[0];
+          const url = await git(["remote", "get-url", name], root);
+          if (url.code === 0 && url.stdout.trim()) this.remote = { name, url: url.stdout.trim() };
+        }
+        // Base branch: where this branch branched from — the other branch
+        // whose tip is the closest ancestor of HEAD. Fall back to the
+        // remote's default branch when no other branch is an ancestor.
+        this.baseBranch = null; this.baseRef = null;
+        if (this.hasHead && this.branch) {
+          try {
+            const refs = await git(["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/"], root);
+            let best = null;
+            for (const ref of refs.stdout.split("\n").map((s) => s.trim()).filter(Boolean)) {
+              const local = ref.startsWith("refs/heads/");
+              const name = ref.replace(/^refs\/(heads|remotes)\//, "");
+              if (name.endsWith("/HEAD")) continue; // the remote's HEAD symref
+              const bare = local ? name : name.replace(/^[^/]+\//, "");
+              if (bare === this.branch) continue; // this branch itself
+              if ((await git(["merge-base", "--is-ancestor", ref, "HEAD"], root)).code !== 0) continue;
+              const ahead = await git(["rev-list", "--count", `${ref}..HEAD`], root);
+              const count = Number(ahead.stdout.trim()) || 0;
+              if (!best || count < best.count || (count === best.count && local && !best.local)) {
+                best = { count, local, ref, name };
+              }
+            }
+            if (best) { this.baseBranch = best.name; this.baseRef = best.ref; }
+          } catch { /* no base branch shown */ }
+        }
+        if (!this.baseBranch && this.remote) {
+          try {
+            const sym = await git(["symbolic-ref", "--short", "-q", `refs/remotes/${this.remote.name}/HEAD`], root);
+            if (sym.code === 0 && sym.stdout.trim()) this.baseBranch = sym.stdout.trim().split("/").pop();
+            else if (!(this.remote.url in this.baseCache) || Date.now() - this.baseCache[this.remote.url].at > 300000) {
+              const ls = await git(["ls-remote", "--symref", this.remote.name, "HEAD"], root);
+              const m = ls.code === 0 ? /^ref: refs\/(?:heads\/|remotes\/[^/]+\/)?([^/\s]+)\s+HEAD$/m.exec(ls.stdout) : null;
+              this.baseBranch = m ? m[1] : null;
+              if (this.baseBranch) this.baseCache[this.remote.url] = { value: this.baseBranch, at: Date.now() };
+            } else this.baseBranch = this.baseCache[this.remote.url].value;
+            if (this.baseBranch) {
+              for (const cand of [`${this.remote.name}/${this.baseBranch}`, this.baseBranch]) {
+                if ((await git(["rev-parse", "--verify", "-q", cand], root)).code === 0) { this.baseRef = cand; break; }
+              }
+            }
+          } catch { /* offline or no HEAD: no base branch shown */ }
+        }
         // Committed but not yet pushed: commits HEAD has that its upstream lacks.
-        // With no upstream at all, every commit is unpushed by definition.
+        // With no upstream, scope to this branch only: commits the base branch
+        // doesn't have. With no base either, every commit counts.
         const upstream = await git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], root);
         this.upstream = upstream.code === 0 ? upstream.stdout.trim() || null : null;
         this.noUpstream = !this.upstream;
         this.unpushedCommits = [];
         sections.unpushed = [];
         if (this.hasHead) {
-          const range = this.upstream ? `${this.upstream}..HEAD` : "HEAD";
+          const range = this.upstream ? `${this.upstream}..HEAD` : this.baseRef ? `${this.baseRef}..HEAD` : "HEAD";
           const [log, files] = await Promise.all([
             git(["log", "--no-renames", "--pretty=format:%h%x09%s", range], root),
             git(["log", "--no-renames", "--pretty=format:", "--name-only", range], root),
@@ -122,32 +174,6 @@ export default class GitStatus extends View {
               if (line && !seen.has(line)) { seen.add(line); sections.unpushed.push({ path: line }); }
             }
           }
-        }
-        // The remote: `origin` when there is one, else the first configured.
-        // `remote get-url` reads local config only — no network.
-        const names = await git(["remote"], root);
-        this.remote = null;
-        if (names.code === 0 && names.stdout.trim()) {
-          const list = names.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
-          const name = list.includes("origin") ? "origin" : list[0];
-          const url = await git(["remote", "get-url", name], root);
-          if (url.code === 0 && url.stdout.trim()) this.remote = { name, url: url.stdout.trim() };
-        }
-        // Base branch: the remote's default branch. Prefer the local
-        // refs/remotes/<remote>/HEAD symref (set by clone); fall back to one
-        // cached ls-remote lookup when it is missing, so polling stays offline.
-        this.baseBranch = null;
-        if (this.remote) {
-          try {
-            const sym = await git(["symbolic-ref", "--short", "-q", `refs/remotes/${this.remote.name}/HEAD`], root);
-            if (sym.code === 0 && sym.stdout.trim()) this.baseBranch = sym.stdout.trim().split("/").pop();
-            else if (!(this.remote.url in this.baseCache) || Date.now() - this.baseCache[this.remote.url].at > 300000) {
-              const ls = await git(["ls-remote", "--symref", this.remote.name, "HEAD"], root);
-              const m = ls.code === 0 ? /^ref: refs\/(?:heads\/|remotes\/[^/]+\/)?([^/\s]+)\s+HEAD$/m.exec(ls.stdout) : null;
-              this.baseBranch = m ? m[1] : null;
-              if (this.baseBranch) this.baseCache[this.remote.url] = { value: this.baseBranch, at: Date.now() };
-            } else this.baseBranch = this.baseCache[this.remote.url].value;
-          } catch { /* offline or no HEAD: no base branch shown */ }
         }
         if (keyOf(locate()) !== key) return;
         this.sections = sections; this.error = null;
@@ -164,7 +190,6 @@ export default class GitStatus extends View {
   section(title, files, color, empty, t, cx) {
     const children = [
       h_flex().h(28).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
-        .child(div().w(8).h(8).rounded(4).bg(color))
         .child(div().text_size(12).font_semibold().text_color(t.foreground).child(title))
         .child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted)
           .child(String(files.length))),
@@ -193,7 +218,7 @@ export default class GitStatus extends View {
     const unpushedEmpty = !this.hasHead
       ? "No commits yet — commit first, then this lists what's waiting to push."
       : this.unpushedCommits.length === 0
-        ? "Up to date with upstream."
+        ? (this.noUpstream && this.baseRef ? "No commits unique to this branch yet." : "Up to date with upstream.")
         : "No files in unpushed commits.";
     const body = [
       this.section("Untracked", this.sections.untracked, t.ansi1,
@@ -206,17 +231,15 @@ export default class GitStatus extends View {
         unpushedEmpty, t, cx),
     ];
     const noUpstreamNote = this.noUpstream
-      ? (this.remote
-          ? `No upstream yet — all commits are unpushed. Push once with: git push -u ${this.remote.name} ${this.branch ?? "HEAD"}`
-          : `No remote configured — add one with: git remote add origin <url>, then git push -u origin ${this.branch ?? "HEAD"}`)
+      ? (this.baseRef
+          ? `No upstream yet — showing commits unique to this branch (vs ${this.baseBranch}). Push once with: git push -u ${this.remote?.name ?? "origin"} ${this.branch ?? "HEAD"}`
+          : this.remote
+            ? `No upstream yet — all commits are unpushed. Push once with: git push -u ${this.remote.name} ${this.branch ?? "HEAD"}`
+            : `No remote configured — add one with: git remote add origin <url>, then git push -u origin ${this.branch ?? "HEAD"}`)
       : null;
-    if (this.unpushedCommits.length) {
-      body.push(v_flex().flex_none().px(12).py(6).gap(1)
-        .when(noUpstreamNote, (e) => e.child(div().text_size(11).text_color(t.dim).child(noUpstreamNote)))
-        .child(div().text_size(11).text_color(t.dim).child("Commits:"))
-        .children(this.unpushedCommits.map((c) => h_flex().gap(8)
-          .child(div().text_size(11).text_color(t.dim).child(c.hash))
-          .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(c.subject)))));
+    if (noUpstreamNote) {
+      body.push(v_flex().flex_none().px(12).py(6)
+        .child(div().text_size(11).text_color(t.dim).child(noUpstreamNote)));
     }
     return v_flex().id("git-status").size_full().min_h(0).overflow_hidden()
       .text_color(t.foreground).text_size(13)
@@ -228,15 +251,14 @@ export default class GitStatus extends View {
         .when(this.loading, (e) => e.child(div().text_size(11).text_color(t.dim).child("Loading…")))
         .child(div().id("git-status-refresh").px(6).rounded(4).text_size(14).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.refresh(cx)).child("↻")))
-      .child(v_flex().flex_none().border_b(1).border_color(t.border)
-        .child(h_flex().h(26).px(12).gap(4).items_center().text_size(11).text_color(t.dim)
-          .when(this.remote, (e) => e.child(div().font_semibold().text_color(t.accent).child(`${this.remote.name}:`)))
-          .when(!this.remote, (e) => e.child(div().flex_1().min_w(0).truncate().child("No remote configured")))
-          .when(this.upstream, (e) => e.child(div().flex_none().child(`↑ ${this.upstream}`))))
+      .when(this.remote || (this.baseBranch && this.baseBranch !== this.branch), (e) => e.child(v_flex().flex_none().border_b(1).border_color(t.border)
+        .when(this.remote && this.upstream, (e) => e.child(h_flex().h(26).px(12).gap(4).items_center().text_size(11).text_color(t.dim)
+          .child(div().font_semibold().text_color(t.accent).child(`${this.remote.name.charAt(0).toUpperCase()}${this.remote.name.slice(1)}:`))
+          .when(this.upstream, (e) => e.child(div().flex_none().child(`↑ ${this.upstream}`)))))
         .when(this.baseBranch && this.baseBranch !== this.branch, (e) => e.child(h_flex().h(22).px(12).gap(4).items_center()
           .text_size(11).text_color(t.dim)
-          .child(div().font_semibold().text_color(t.accent).child("base:"))
-          .child(div().child(this.baseBranch)))))
+          .child(div().font_semibold().text_color(t.accent).child("Base:"))
+          .child(div().child(this.baseBranch))))))
       .child(div().flex_1().min_h(0).overflow_y_scroll()
         .when(this.error, (e) => e.child(div().px(12).py(8).text_size(12).text_color(t.ansi1).child(this.error)))
         .when(!this.error && !this.loading, (e) => e.children(body)));
