@@ -123,7 +123,16 @@ export default class GitStatus extends View {
         // whose tip is the closest ancestor of HEAD. Fall back to the
         // remote's default branch when no other branch is an ancestor.
         this.baseBranch = null; this.baseRef = null;
-        if (this.hasHead && this.branch) {
+        // On the remote's default branch itself there is no base: the
+        // closest-ancestor heuristic would just pick the last branch
+        // merged into it (e.g. `pr-line` on `main`).
+        let defaultBranch = null;
+        if (this.remote) {
+          const sym = await git(["symbolic-ref", "--short", "-q", `refs/remotes/${this.remote.name}/HEAD`], root);
+          if (sym.code === 0 && sym.stdout.trim()) defaultBranch = sym.stdout.trim().split("/").pop();
+        }
+        const isDefaultBranch = !!this.branch && this.branch === defaultBranch;
+        if (this.hasHead && this.branch && !isDefaultBranch) {
           try {
             const refs = await git(["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/"], root);
             let best = null;
@@ -143,7 +152,7 @@ export default class GitStatus extends View {
             if (best) { this.baseBranch = best.name; this.baseRef = best.ref; }
           } catch { /* no base branch shown */ }
         }
-        if (!this.baseBranch && this.remote) {
+        if (!this.baseBranch && this.remote && !isDefaultBranch) {
           try {
             const sym = await git(["symbolic-ref", "--short", "-q", `refs/remotes/${this.remote.name}/HEAD`], root);
             if (sym.code === 0 && sym.stdout.trim()) this.baseBranch = sym.stdout.trim().split("/").pop();
