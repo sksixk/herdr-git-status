@@ -244,7 +244,6 @@ export default class GitStatus extends View {
   render(cx) {
     if (keyOf(this.locate()) !== this.contextKey && !this.busy) this.refresh(cx, true);
     const t = theme();
-    const rootName = this.root ? this.root.replace(/\/+$/, "").split("/").pop() : null;
     const h = home();
     const cwdDisplay = this.cwd ? (this.cwd === h ? "~" : this.cwd.startsWith(h + "/") ? "~" + this.cwd.slice(h.length) : this.cwd) : null;
     const unpushedEmpty = !this.hasHead
@@ -278,7 +277,6 @@ export default class GitStatus extends View {
       .child(h_flex().h(38).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
         .child(div().font_semibold().child("Git Status"))
         .when(this.branch, (e) => e.child(div().px(6).py(1).rounded(4).bg(t.raised).text_size(11).text_color(t.accent).child(this.branch)))
-        .when(rootName, (e) => e.child(div().text_size(11).text_color(t.dim).child(rootName)))
         .child(div().flex_1())
         .when(this.loading, (e) => e.child(div().text_size(11).text_color(t.dim).child("Loading...")))
         .child(div().id("git-status-refresh").px(6).rounded(4).text_size(14).cursor_pointer().hover((s) => s.bg(t.hover))
