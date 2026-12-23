@@ -43,7 +43,7 @@ export default class GitStatus extends View {
     this.branch = null; this.root = null; this.on = null;
     this.loading = false; this.busy = false; this.error = null;
     this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false;
-    this.remote = null;
+    this.remote = null; this.baseBranch = null; this.baseCache = {};
     this.contextKey = null; this.watchedRoot = null;
     if (checking()) return;
     this.refresh(cx);
@@ -55,7 +55,7 @@ export default class GitStatus extends View {
     const key = keyOf(loc);
     if (key !== this.contextKey) {
       this.contextKey = key; this.root = null; this.branch = null; this.error = null;
-      this.sections = EMPTY(); this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false; this.remote = null;
+      this.sections = EMPTY(); this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false; this.remote = null; this.baseBranch = null;
     }
     if (!loc.cwd || this.busy) return;
     this.busy = true;
@@ -132,6 +132,22 @@ export default class GitStatus extends View {
           const name = list.includes("origin") ? "origin" : list[0];
           const url = await git(["remote", "get-url", name], root);
           if (url.code === 0 && url.stdout.trim()) this.remote = { name, url: url.stdout.trim() };
+        }
+        // Base branch: the remote's default branch. Prefer the local
+        // refs/remotes/<remote>/HEAD symref (set by clone); fall back to one
+        // cached ls-remote lookup when it is missing, so polling stays offline.
+        this.baseBranch = null;
+        if (this.remote) {
+          try {
+            const sym = await git(["symbolic-ref", "--short", "-q", `refs/remotes/${this.remote.name}/HEAD`], root);
+            if (sym.code === 0 && sym.stdout.trim()) this.baseBranch = sym.stdout.trim().split("/").pop();
+            else if (!(this.remote.url in this.baseCache) || Date.now() - this.baseCache[this.remote.url].at > 300000) {
+              const ls = await git(["ls-remote", "--symref", this.remote.name, "HEAD"], root);
+              const m = ls.code === 0 ? /^ref: refs\/(?:heads\/|remotes\/[^/]+\/)?([^/\s]+)\s+HEAD$/m.exec(ls.stdout) : null;
+              this.baseBranch = m ? m[1] : null;
+              if (this.baseBranch) this.baseCache[this.remote.url] = { value: this.baseBranch, at: Date.now() };
+            } else this.baseBranch = this.baseCache[this.remote.url].value;
+          } catch { /* offline or no HEAD: no base branch shown */ }
         }
         if (keyOf(locate()) !== key) return;
         this.sections = sections; this.error = null;
@@ -212,12 +228,15 @@ export default class GitStatus extends View {
         .when(this.loading, (e) => e.child(div().text_size(11).text_color(t.dim).child("Loading…")))
         .child(div().id("git-status-refresh").px(6).rounded(4).text_size(14).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.refresh(cx)).child("↻")))
-      .child(h_flex().h(26).flex_none().px(12).gap(8).items_center().border_b(1).border_color(t.border)
-        .text_size(11).text_color(t.dim)
-        .when(this.remote, (e) => e.child(div().font_semibold().text_color(t.accent).child(this.remote.name)))
-        .when(this.remote, (e) => e.child(div().flex_1().min_w(0).truncate().child(this.remote.url)))
-        .when(!this.remote, (e) => e.child(div().flex_1().min_w(0).truncate().child("No remote configured")))
-        .when(this.upstream, (e) => e.child(div().flex_none().child(`↑ ${this.upstream}`))))
+      .child(v_flex().flex_none().border_b(1).border_color(t.border)
+        .child(h_flex().h(26).px(12).gap(4).items_center().text_size(11).text_color(t.dim)
+          .when(this.remote, (e) => e.child(div().font_semibold().text_color(t.accent).child(`${this.remote.name}:`)))
+          .when(!this.remote, (e) => e.child(div().flex_1().min_w(0).truncate().child("No remote configured")))
+          .when(this.upstream, (e) => e.child(div().flex_none().child(`↑ ${this.upstream}`))))
+        .when(this.baseBranch && this.baseBranch !== this.branch, (e) => e.child(h_flex().h(22).px(12).gap(4).items_center()
+          .text_size(11).text_color(t.dim)
+          .child(div().font_semibold().text_color(t.accent).child("base:"))
+          .child(div().child(this.baseBranch)))))
       .child(div().flex_1().min_h(0).overflow_y_scroll()
         .when(this.error, (e) => e.child(div().px(12).py(8).text_size(12).text_color(t.ansi1).child(this.error)))
         .when(!this.error && !this.loading, (e) => e.children(body)));
