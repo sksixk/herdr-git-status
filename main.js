@@ -7,7 +7,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, focused, exec, theme, props, window, watchFolder, checking, home } from "herdr";
+import { spaces, panes, focused, exec, theme, props, watchFolder, checking, home } from "herdr";
 
 // Reads only: no index refresh, no fsmonitor, no lock files.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
@@ -55,7 +55,7 @@ export default class GitStatus extends View {
     this.contextKey = null; this.watchedRoot = null; this.followedPane = null;
     if (checking()) return;
     this.refresh(cx);
-    cx.timer.every(10000, (cx) => { if (window()?.active !== false) this.refresh(cx); });
+    cx.timer.every(10000, (cx) => this.refresh(cx));
   }
 
   refresh(cx, fromRender = false) {
