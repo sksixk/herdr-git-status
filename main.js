@@ -44,6 +44,7 @@ export default class GitStatus extends View {
     this.loading = false; this.busy = false; this.error = null;
     this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false;
     this.remote = null; this.baseBranch = null; this.baseRef = null; this.baseCache = {};
+    this.pr = null; this.prError = false;
     this.contextKey = null; this.watchedRoot = null;
     if (checking()) return;
     this.refresh(cx);
@@ -55,7 +56,7 @@ export default class GitStatus extends View {
     const key = keyOf(loc);
     if (key !== this.contextKey) {
       this.contextKey = key; this.root = null; this.branch = null; this.error = null;
-      this.sections = EMPTY(); this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false; this.remote = null; this.baseBranch = null; this.baseRef = null;
+      this.sections = EMPTY(); this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false; this.remote = null; this.baseBranch = null; this.baseRef = null; this.pr = null; this.prError = false;
     }
     if (!loc.cwd || this.busy) return;
     this.busy = true;
@@ -175,6 +176,26 @@ export default class GitStatus extends View {
             }
           }
         }
+        // PR for the current branch, via `gh`. Loud on failure: any
+        // problem determining the PR shows "Error getting PR link".
+        this.pr = null; this.prError = false;
+        if (this.branch && this.remote) {
+          try {
+            const prRes = await exec("gh",
+              ["pr", "list", "--head", this.branch, "--state", "open",
+               "--json", "number,title,url,baseRefName", "--limit", "1"],
+              { cwd: root, on: loc.on, timeout: 10000 });
+            if (keyOf(locate()) !== key) return;
+            if (prRes.code !== 0) throw new Error(prRes.stderr.trim() || "gh pr list failed");
+            const parsed = JSON.parse(prRes.stdout);
+            if (!Array.isArray(parsed)) throw new Error("unexpected gh output");
+            const first = parsed[0] ?? null;
+            if (first && (typeof first.url !== "string" || !/^https?:\/\//.test(first.url))) throw new Error("PR has no usable URL");
+            this.pr = first ? { number: first.number, title: first.title, url: first.url, baseRefName: first.baseRefName } : null;
+          } catch {
+            this.pr = null; this.prError = true;
+          }
+        }
         if (keyOf(locate()) !== key) return;
         this.sections = sections; this.error = null;
       } catch (e) {
@@ -251,14 +272,21 @@ export default class GitStatus extends View {
         .when(this.loading, (e) => e.child(div().text_size(11).text_color(t.dim).child("Loading…")))
         .child(div().id("git-status-refresh").px(6).rounded(4).text_size(14).cursor_pointer().hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.refresh(cx)).child("↻")))
-      .when(this.remote || (this.baseBranch && this.baseBranch !== this.branch), (e) => e.child(v_flex().flex_none().border_b(1).border_color(t.border)
+      .when(this.remote || (this.baseBranch && this.baseBranch !== this.branch) || this.pr || this.prError, (e) => e.child(v_flex().flex_none().border_b(1).border_color(t.border)
         .when(this.remote && this.upstream, (e) => e.child(h_flex().h(26).px(12).gap(4).items_center().text_size(11).text_color(t.dim)
           .child(div().font_semibold().text_color(t.accent).child(`${this.remote.name.charAt(0).toUpperCase()}${this.remote.name.slice(1)}:`))
           .when(this.upstream, (e) => e.child(div().flex_none().child(`↑ ${this.upstream}`)))))
         .when(this.baseBranch && this.baseBranch !== this.branch, (e) => e.child(h_flex().h(22).px(12).gap(4).items_center()
           .text_size(11).text_color(t.dim)
           .child(div().font_semibold().text_color(t.accent).child("Base:"))
-          .child(div().child(this.baseBranch))))))
+          .child(div().child(this.baseBranch))))
+        .when(this.pr || this.prError, (e) => e.child(h_flex().h(22).px(12).gap(4).items_center()
+          .text_size(11).text_color(t.dim)
+          .child(div().font_semibold().text_color(t.accent).child("PR:"))
+          .when(this.prError, (e) => e.child(div().text_size(11).text_color(t.ansi1).child("Error getting PR link")))
+          .when(this.pr, (e) => e.child(div().id("git-status-pr").cursor_pointer().hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => cx.open_url(this.pr.url))
+            .flex_1().min_w(0).text_size(11).text_color(t.accent).truncate().child(`#${this.pr.number}`)))))))
       .child(div().flex_1().min_h(0).overflow_y_scroll()
         .when(this.error, (e) => e.child(div().px(12).py(8).text_size(12).text_color(t.ansi1).child(this.error)))
         .when(!this.error && !this.loading, (e) => e.children(body)));
