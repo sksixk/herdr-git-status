@@ -24,9 +24,10 @@ explicit directory/machine with `cwd` / `on` props.
 
 ## What it shows
 
-The header shows the branch name and a `Loading...` indicator while a
-refresh is in flight. Below it, an info strip shows:
+The header shows a `Loading...` indicator while a refresh is in flight.
+Below it, an info strip shows:
 
+- **Branch:** the current branch name.
 - **CWD:** the followed terminal's current directory (home abbreviated to
   `~`, start-truncated if too wide).
 - **Origin:** the remote name and, when set, the upstream branch.
