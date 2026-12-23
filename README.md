@@ -36,7 +36,8 @@ Below it, an info strip shows:
   is the closest ancestor of `HEAD`, falling back to the remote's default
   branch.
 - **PR:** when the current branch has an open GitHub pull request, a
-  clickable `#<number>` link (opens in a new browser window). If `gh`
+  clickable `#<number>` link (opens in the existing browser, in a new tab
+  or window). If `gh`
   cannot determine one, it shows `PR: Error getting PR link` instead of
   failing silently; no line is shown when there is no open PR.
 

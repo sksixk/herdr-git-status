@@ -310,7 +310,9 @@ export default class GitStatus extends View {
           .when(this.pr, (e) => e.child(div().id("git-status-pr").cursor_pointer()
             .on_click((_e, cx) => { cx.spawn(async () => {
               try {
-                const res = await exec("open", ["-n", this.pr.url]);
+                // No -n: that forces a fresh browser instance. Without it,
+                // `open` hands the URL to the already-running browser.
+                const res = await exec("open", [this.pr.url]);
                 if (res.code !== 0) cx.open_url(this.pr.url);
               } catch { cx.open_url(this.pr.url); }
             }); })
