@@ -50,7 +50,7 @@ export default class GitStatus extends View {
     this.branch = null; this.root = null; this.cwd = null; this.on = null;
     this.loading = false; this.busy = false; this.error = null;
     this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false;
-    this.remote = null; this.baseBranch = null; this.baseRef = null; this.baseCache = {};
+    this.remote = null; this.baseBranch = null; this.baseRef = null; this.baseHash = null; this.baseCache = {};
     this.pr = null; this.prError = false;
     this.contextKey = null; this.watchedRoot = null; this.followedPane = null;
     if (checking()) return;
@@ -64,7 +64,7 @@ export default class GitStatus extends View {
     const key = keyOf(loc);
     if (key !== this.contextKey) {
       this.contextKey = key; this.root = null; this.branch = null; this.error = null;
-      this.sections = EMPTY(); this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false; this.remote = null; this.baseBranch = null; this.baseRef = null; this.pr = null; this.prError = false;
+      this.sections = EMPTY(); this.hasHead = false; this.upstream = null; this.unpushedCommits = []; this.noUpstream = false; this.remote = null; this.baseBranch = null; this.baseRef = null; this.baseHash = null; this.pr = null; this.prError = false;
     }
     if (!loc.cwd || this.busy) return;
     this.busy = true; this.loading = true;
@@ -168,6 +168,12 @@ export default class GitStatus extends View {
               }
             }
           } catch { /* offline or no HEAD: no base branch shown */ }
+        }
+        // The base branch tip's short hash, shown next to "Base:".
+        this.baseHash = null;
+        if (this.baseRef) {
+          const h = await git(["rev-parse", "--short", this.baseRef], root);
+          if (h.code === 0 && h.stdout.trim()) this.baseHash = h.stdout.trim();
         }
         // Committed but not yet pushed: commits HEAD has that its upstream lacks.
         // With no upstream, scope to this branch only: commits the base branch
@@ -302,7 +308,7 @@ export default class GitStatus extends View {
         .when(this.baseBranch && this.baseBranch !== this.branch, (e) => e.child(h_flex().h(22).px(12).gap(4).items_center()
           .text_size(11).text_color(t.dim)
           .child(div().font_semibold().text_color(t.accent).child("Base:"))
-          .child(div().child(this.baseBranch))))
+          .child(div().child(this.baseHash ? `${this.baseBranch} (${this.baseHash})` : this.baseBranch))))
         .when(this.pr || this.prError, (e) => e.child(h_flex().h(22).px(12).gap(4).items_center()
           .text_size(11).text_color(t.dim)
           .child(div().font_semibold().text_color(t.accent).child("PR:"))
